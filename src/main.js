@@ -1,0 +1,344 @@
+/**
+ * main.js — wires game logic, rendering, input, audio and the HTML interface.
+ */
+import { Game, TRAY_SIZE } from './game.js';
+import { Renderer } from './render.js';
+import { Input } from './input.js';
+import { AudioEngine } from './audio.js';
+import {
+  loadBest,
+  saveBest,
+  loadSoundEnabled,
+  saveSoundEnabled,
+  loadHelpSeen,
+  saveHelpSeen,
+} from './storage.js';
+
+const $ = (id) => document.getElementById(id);
+
+const el = {
+  app: $('app'),
+  board: $('board'),
+  boardWrap: $('board-wrap'),
+  boardDesc: $('board-desc'),
+  ghost: $('ghost'),
+  score: $('score'),
+  best: $('best'),
+  streak: $('streak'),
+  status: $('status'),
+  live: $('live'),
+  btnMenu: $('btn-menu'),
+  btnHelp: $('btn-help'),
+  btnSound: $('btn-sound'),
+  btnNew: $('btn-new'),
+  dlgHelp: $('dlg-help'),
+  dlgMenu: $('dlg-menu'),
+  dlgOver: $('dlg-over'),
+  dlgConfirm: $('dlg-confirm'),
+  menuResume: $('menu-resume'),
+  menuNew: $('menu-new'),
+  menuHelp: $('menu-help'),
+  menuSound: $('menu-sound'),
+  helpClose: $('help-close'),
+  overAgain: $('over-again'),
+  overScore: $('over-score'),
+  overBest: $('over-best'),
+  overBadge: $('over-badge'),
+  confirmYes: $('confirm-yes'),
+  confirmNo: $('confirm-no'),
+};
+const slotEls = [...document.querySelectorAll('.slot')];
+const slotCanvases = slotEls.map((s) => s.querySelector('canvas'));
+
+const game = new Game({ bestScore: loadBest(), onBestChange: saveBest });
+const audio = new AudioEngine(loadSoundEnabled());
+const motionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+let input = null;
+let overTimer = 0;
+let liveToggle = false;
+
+const renderer = new Renderer({
+  boardCanvas: el.board,
+  slotCanvases,
+  ghostCanvas: el.ghost,
+  getView: () => ({ board: game.board, hover: input ? input.hover : null, status: game.status }),
+});
+renderer.setReducedMotion(!!(motionQuery && motionQuery.matches));
+if (motionQuery) {
+  const onMotion = (e) => renderer.setReducedMotion(e.matches);
+  if (motionQuery.addEventListener) motionQuery.addEventListener('change', onMotion);
+  else if (motionQuery.addListener) motionQuery.addListener(onMotion);
+}
+
+/* ------------------------- messages & status ------------------------ */
+
+/** Screen-reader announcement (and optional visible hint). */
+function say(message, { visual = false } = {}) {
+  liveToggle = !liveToggle;
+  // alternate a trailing zero-width char so identical messages are re-announced
+  el.live.textContent = message + (liveToggle ? '​' : '');
+  if (visual) setStatus(message, 'hint');
+}
+
+let hintOverride = null;
+function setStatus(text, state) {
+  el.status.textContent = text;
+  el.status.dataset.state = state;
+}
+
+function showHint(text, ms = 1600) {
+  hintOverride = text;
+  setStatus(text, 'invalid');
+  clearTimeout(showHint.t);
+  showHint.t = setTimeout(() => {
+    hintOverride = null;
+    updateStatus();
+  }, ms);
+}
+
+function updateStatus() {
+  if (hintOverride) return;
+  const hv = input && input.hover;
+  if (game.status === 'over') setStatus('Game over — no piece fits. Press New game.', 'over');
+  else if (game.status === 'paused') setStatus('Paused', 'hint');
+  else if (hv) {
+    const n = hv.lines.rows.length + hv.lines.cols.length;
+    if (hv.valid) {
+      const extra = n ? ` · clears ${n} line${n > 1 ? 's' : ''}` : '';
+      const confirm = hv.source === 'tap' ? ' · tap the preview again to place' : '';
+      setStatus(`✓ Fits${extra}${confirm}`, 'valid');
+    } else setStatus('✗ Doesn’t fit there', 'invalid');
+  } else if (input && input.selected !== null) {
+    setStatus('Pick a spot on the board', 'hint');
+  } else setStatus('Pick a piece from the tray', 'hint');
+}
+
+/* ----------------------------- UI refresh --------------------------- */
+
+function updateSoundUI() {
+  const on = audio.enabled;
+  el.btnSound.setAttribute('aria-pressed', String(on));
+  el.btnSound.textContent = on ? 'Sound: On' : 'Sound: Off';
+  el.menuSound.setAttribute('aria-pressed', String(on));
+  el.menuSound.textContent = on ? 'Sound: On' : 'Sound: Off';
+}
+
+function refreshUI() {
+  el.score.textContent = String(game.score);
+  el.best.textContent = String(game.best);
+  const mult = game.streak > 0 ? 1 + 0.5 * (Math.min(game.streak, 5) - 1) : 0;
+  el.streak.textContent = game.streak > 0 ? `×${mult % 1 ? mult.toFixed(1) : mult}` : '—';
+  el.app.dataset.status = game.status;
+
+  slotEls.forEach((slotEl, i) => {
+    const piece = game.tray[i];
+    const selected = !!input && input.selected === i && !!piece;
+    const dragging = !!input && input.dragging === i;
+    const fits = piece ? game.slotFits(i) : true;
+    renderer.drawSlot(i, piece, { selected, dragging, fits });
+    slotEl.setAttribute('aria-pressed', String(selected));
+    slotEl.dataset.fits = String(fits);
+    slotEl.dataset.empty = String(!piece);
+    slotEl.disabled = !piece || game.status === 'over';
+    slotEl.setAttribute(
+      'aria-label',
+      piece
+        ? `Piece ${i + 1}: ${piece.label}, ${piece.size} ${piece.size === 1 ? 'cell' : 'cells'}${fits ? '' : ', cannot be placed anywhere'}`
+        : `Piece ${i + 1}: already placed`,
+    );
+  });
+
+  el.boardDesc.textContent = `${game.board.filledCount()} of ${game.board.cells.length} cells filled. Score ${game.score}.`;
+  updateStatus();
+  renderer.requestDraw();
+}
+
+function bump(node) {
+  node.classList.remove('bump');
+  void node.offsetWidth; // restart CSS animation
+  node.classList.add('bump');
+}
+
+function shakeBoard() {
+  el.boardWrap.classList.remove('shake');
+  void el.boardWrap.offsetWidth;
+  el.boardWrap.classList.add('shake');
+}
+
+/* ------------------------------ dialogs ----------------------------- */
+
+const dialogs = [el.dlgHelp, el.dlgMenu, el.dlgOver, el.dlgConfirm];
+const anyDialogOpen = () => dialogs.some((d) => d.open);
+
+function openDialog(dlg) {
+  if (game.status === 'playing') game.pause();
+  if (!dlg.open) {
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+  }
+  refreshUI();
+}
+
+function closeDialog(dlg) {
+  if (!dlg.open) return;
+  if (typeof dlg.close === 'function') dlg.close();
+  else dlg.removeAttribute('open');
+  afterDialogClosed();
+}
+
+function afterDialogClosed() {
+  if (!anyDialogOpen() && game.status === 'paused') game.resume();
+  refreshUI();
+}
+
+dialogs.forEach((d) => d.addEventListener('close', () => setTimeout(afterDialogClosed, 0)));
+
+el.dlgHelp.addEventListener('close', () => saveHelpSeen());
+
+function showMenu() {
+  openDialog(el.dlgMenu);
+}
+
+function togglePause() {
+  if (game.status === 'over') return;
+  if (el.dlgMenu.open) closeDialog(el.dlgMenu);
+  else if (!anyDialogOpen()) showMenu();
+}
+
+function toggleSound() {
+  audio.setEnabled(!audio.enabled);
+  saveSoundEnabled(audio.enabled);
+  audio.unlock();
+  if (audio.enabled) audio.pick();
+  updateSoundUI();
+  say(audio.enabled ? 'Sound on.' : 'Sound off.');
+}
+
+function startNewGame() {
+  clearTimeout(overTimer);
+  dialogs.forEach((d) => {
+    if (d.open) (typeof d.close === 'function' ? d.close() : d.removeAttribute('open'));
+  });
+  game.newGame();
+  input.reset();
+  renderer.clearEffects();
+  hintOverride = null;
+  refreshUI();
+  say('New game started. Score 0.');
+}
+
+function requestRestart() {
+  if (game.status === 'over' || game.moves === 0) startNewGame();
+  else openDialog(el.dlgConfirm);
+}
+
+function showGameOver() {
+  el.overScore.textContent = String(game.score);
+  el.overBest.textContent = String(game.best);
+  el.overBadge.hidden = !game.newBest;
+  openDialog(el.dlgOver);
+}
+
+/* ------------------------------ gameplay ---------------------------- */
+
+function handlePlace(slot, row, col) {
+  const res = game.place(slot, row, col);
+  if (!res) {
+    audio.invalid();
+    shakeBoard();
+    showHint('✗ Doesn’t fit there', 1400);
+    say('That piece does not fit there.');
+    return false;
+  }
+
+  audio.place();
+  const placed = res.piece.cells.map(([dr, dc]) => ({ row: row + dr, col: col + dc }));
+  renderer.addPlacePop(placed);
+  const cr = row + res.piece.height / 2;
+  const cc = col + res.piece.width / 2;
+
+  let msg = `Placed. Score ${game.score}.`;
+  if (res.lineCount) {
+    renderer.addClear(res.cleared, { row: row + (res.piece.height - 1) / 2, col: col + (res.piece.width - 1) / 2 });
+    audio.clear(res.lineCount, res.streak);
+    renderer.addPopup(`+${res.gained}`, cr, cc, { big: res.lineCount > 1 });
+    if (res.streak > 1) {
+      renderer.addPopup(`Streak ×${res.multiplier}`, cr + 0.9, cc, { color: '#ffd27a' });
+    }
+    if (res.boardCleared) {
+      renderer.addPopup(`Clean sweep +${res.sweepPoints}`, game.board.size / 2, game.board.size / 2, { big: true, color: '#9ff0e0' });
+    }
+    msg = `Cleared ${res.lineCount} line${res.lineCount > 1 ? 's' : ''}${res.streak > 1 ? `, streak ×${res.multiplier}` : ''}${res.boardCleared ? ', clean sweep' : ''}. Plus ${res.gained}. Score ${game.score}.`;
+  } else {
+    renderer.addPopup(`+${res.gained}`, cr, cc);
+  }
+  if (res.refilled && !res.gameOver) msg += ' New pieces.';
+  bump(el.score);
+  if (res.newBest) bump(el.best);
+
+  if (res.gameOver) {
+    audio.gameOver();
+    msg += ` Game over. Final score ${game.score}.`;
+    overTimer = setTimeout(showGameOver, renderer.reducedMotion ? 400 : 900);
+  }
+  say(msg);
+  return true;
+}
+
+input = new Input({
+  game,
+  renderer,
+  boardEl: el.board,
+  slotEls,
+  actions: {
+    change: refreshUI,
+    place: handlePlace,
+    pick: () => audio.pick(),
+    say,
+    togglePause,
+    toggleSound,
+    hasOpenDialog: anyDialogOpen,
+  },
+});
+
+/* ------------------------------ controls ---------------------------- */
+
+el.btnMenu.addEventListener('click', togglePause);
+el.btnHelp.addEventListener('click', () => openDialog(el.dlgHelp));
+el.btnSound.addEventListener('click', toggleSound);
+el.btnNew.addEventListener('click', requestRestart);
+
+el.menuResume.addEventListener('click', () => closeDialog(el.dlgMenu));
+el.menuHelp.addEventListener('click', () => {
+  openDialog(el.dlgHelp);
+});
+el.menuSound.addEventListener('click', toggleSound);
+el.menuNew.addEventListener('click', () => {
+  closeDialog(el.dlgMenu);
+  requestRestart();
+});
+el.helpClose.addEventListener('click', () => closeDialog(el.dlgHelp));
+el.overAgain.addEventListener('click', startNewGame);
+el.confirmYes.addEventListener('click', startNewGame);
+el.confirmNo.addEventListener('click', () => closeDialog(el.dlgConfirm));
+
+// Browsers only allow audio after a user gesture.
+const unlock = () => audio.unlock();
+window.addEventListener('pointerdown', unlock, { passive: true });
+window.addEventListener('keydown', unlock);
+
+// Stop the page from scrolling/zooming/selecting while playing (dialogs stay scrollable).
+document.addEventListener(
+  'touchmove',
+  (e) => {
+    if (!e.target.closest('dialog')) e.preventDefault();
+  },
+  { passive: false },
+);
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+updateSoundUI();
+refreshUI();
+say(`Welcome. ${TRAY_SIZE} pieces ready. Score 0.`);
+if (!loadHelpSeen()) openDialog(el.dlgHelp);

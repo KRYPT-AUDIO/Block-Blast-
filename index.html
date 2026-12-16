@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17110f">
+  <meta name="description" content="Emberline — a tile-fitting puzzle. Place kiln-fired tiles, complete rows and columns, and keep the fire burning.">
+  <title>Emberline — tile-fitting puzzle</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <noscript><p class="noscript">Emberline needs JavaScript enabled to run.</p></noscript>
+
+  <div class="app" id="app" data-status="playing">
+    <header class="topbar">
+      <h1 class="logo"><span class="logo-mark" aria-hidden="true"></span><span class="logo-text">Ember<em>line</em></span></h1>
+      <nav class="actions" aria-label="Game controls">
+        <button type="button" class="btn" id="btn-menu" aria-label="Pause and open menu">Pause</button>
+        <button type="button" class="btn" id="btn-help">Help</button>
+        <button type="button" class="btn" id="btn-sound" aria-pressed="true">Sound: On</button>
+        <button type="button" class="btn btn--accent" id="btn-new">New game</button>
+      </nav>
+    </header>
+
+    <section class="hud" aria-label="Scores">
+      <div class="stat"><span class="stat-label">Score</span><span class="stat-value" id="score">0</span></div>
+      <div class="stat"><span class="stat-label">Best</span><span class="stat-value" id="best">0</span></div>
+      <div class="stat"><span class="stat-label">Streak</span><span class="stat-value" id="streak">—</span></div>
+    </section>
+
+    <main class="board-area">
+      <div class="board-wrap" id="board-wrap">
+        <canvas id="board" tabindex="0" role="application"
+                aria-label="Game board, 10 by 10 grid. Select a piece with keys 1 to 3, move it with the arrow keys, place it with Enter."
+                aria-describedby="board-desc"></canvas>
+      </div>
+      <p class="sr-only" id="board-desc"></p>
+    </main>
+
+    <p class="status" id="status" data-state="hint" aria-hidden="true">Pick a piece from the tray</p>
+
+    <section class="tray" id="tray" aria-label="Piece tray">
+      <button type="button" class="slot" data-slot="0" aria-pressed="false"><span class="slot-key" aria-hidden="true">1</span><canvas></canvas></button>
+      <button type="button" class="slot" data-slot="1" aria-pressed="false"><span class="slot-key" aria-hidden="true">2</span><canvas></canvas></button>
+      <button type="button" class="slot" data-slot="2" aria-pressed="false"><span class="slot-key" aria-hidden="true">3</span><canvas></canvas></button>
+    </section>
+  </div>
+
+  <canvas id="ghost" class="ghost" hidden aria-hidden="true"></canvas>
+  <div id="live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <dialog id="dlg-help" aria-labelledby="help-title">
+    <h2 id="help-title">How to play Emberline</h2>
+    <p>Fit the three tiles in your tray onto the 10×10 kiln floor. Fill a whole row or column and it burns away, scoring points. Keep going as long as you can — the game ends when none of your remaining tiles fit.</p>
+    <h3>Placing tiles</h3>
+    <ul>
+      <li><strong>Drag</strong> a tile onto the board and release. ✓ marks a legal spot; ✗ with red hatching means blocked.</li>
+      <li><strong>Or tap/click</strong> a tile to select it, then click the board (mouse) — or tap to preview and tap the preview again (touch).</li>
+      <li><strong>Keyboard:</strong> <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> select, arrow keys move, <kbd>Enter</kbd> places, <kbd>Esc</kbd> cancels, <kbd>P</kbd> pauses, <kbd>M</kbd> toggles sound.</li>
+      <li>Tiles can’t be rotated. A new set of three arrives once all three are placed.</li>
+    </ul>
+    <h3>Scoring</h3>
+    <ul>
+      <li>Every placed cell: <strong>+1</strong>.</li>
+      <li>Lines cleared in one move (rows and columns together): 1 = <strong>10</strong>, 2 = <strong>30</strong>, 3 = <strong>60</strong>, 4 = <strong>100</strong>, and so on.</li>
+      <li><strong>Streak:</strong> clearing on back-to-back moves multiplies line points ×1, ×1.5, ×2 … up to ×3. A move with no clear resets it.</li>
+      <li><strong>Clean sweep:</strong> emptying the whole board gives <strong>+100</strong>.</li>
+    </ul>
+    <p class="muted">Each tile family has its own color <em>and</em> symbol, so you never need color alone to tell them apart.</p>
+    <div class="dlg-actions"><button type="button" class="btn btn--accent" id="help-close" autofocus>Got it</button></div>
+  </dialog>
+
+  <dialog id="dlg-menu" aria-labelledby="menu-title">
+    <h2 id="menu-title">Paused</h2>
+    <div class="dlg-stack">
+      <button type="button" class="btn btn--accent" id="menu-resume" autofocus>Resume</button>
+      <button type="button" class="btn" id="menu-new">New game</button>
+      <button type="button" class="btn" id="menu-help">How to play</button>
+      <button type="button" class="btn" id="menu-sound" aria-pressed="true">Sound: On</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-over" aria-labelledby="over-title">
+    <h2 id="over-title">Game over</h2>
+    <p>No remaining tile fits on the board.</p>
+    <p class="big-score"><span class="muted">Final score</span> <strong id="over-score">0</strong></p>
+    <p class="badge" id="over-badge" hidden>★ New best score!</p>
+    <p class="muted">Best: <strong id="over-best">0</strong></p>
+    <div class="dlg-actions"><button type="button" class="btn btn--accent" id="over-again" autofocus>Play again</button></div>
+  </dialog>
+
+  <dialog id="dlg-confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Start a new game?</h2>
+    <p>Your current game and score will be lost. Your best score is kept.</p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" id="confirm-no" autofocus>Keep playing</button>
+      <button type="button" class="btn btn--accent" id="confirm-yes">Restart</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
