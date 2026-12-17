@@ -136,3 +136,17 @@ export function generateTray(rng = Math.random, { count = 3, fill = 0, canFit = 
   for (let i = 0; i < count; i++) set.push(randomPiece(rng, fill));
   return set;
 }
+
+/** Rebuilds a piece from saved data ({f: family id, c: cells}); null if it is not a known shape. */
+export function pieceFromData(data) {
+  if (!data || typeof data.f !== 'string' || !Array.isArray(data.c)) return null;
+  const family = CATALOG.find((f) => f.id === data.f);
+  if (!family) return null;
+  const valid = data.c.every((c) => Array.isArray(c) && c.length === 2 && Number.isInteger(c[0]) && Number.isInteger(c[1]));
+  if (!valid) return null;
+  const key = keyOf(data.c);
+  const cells = family.variants.find((v) => keyOf(v) === key);
+  return cells ? makePiece(family, cells) : null;
+}
+
+export const pieceToData = (piece) => ({ f: piece.family, c: piece.cells.map((c) => [c[0], c[1]]) });

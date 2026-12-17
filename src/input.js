@@ -18,7 +18,8 @@ export class Input {
    * @param {HTMLElement} o.boardEl
    * @param {HTMLElement[]} o.slotEls
    * @param {{change:Function, place:Function, pick:Function, say:Function,
-   *          togglePause:Function, toggleSound:Function, hasOpenDialog:Function}} o.actions
+   *          togglePause:Function, toggleSound:Function, undo:Function, hint:Function,
+   *          hasOpenDialog:Function}} o.actions
    */
   constructor({ game, renderer, boardEl, slotEls, actions }) {
     this.game = game;
@@ -53,6 +54,15 @@ export class Input {
       this.hover = null;
     }
     if (this.selected === null) this.hover = null;
+  }
+
+  /** Preview a suggested move (Hint button): selects the piece and shows where it fits. */
+  showHint(slot, row, col) {
+    if (this.game.status !== 'playing' || !this.game.tray[slot]) return;
+    this.selected = slot;
+    this.kbd = { row, col };
+    this._setHover(row, col, 'hint');
+    this.actions.change();
   }
 
   /* ------------------------- selection helpers ---------------------- */
@@ -287,7 +297,7 @@ export class Input {
       // touch / pen: tap inside an existing valid preview to confirm, otherwise move the preview
       const h = this.hover;
       const inside =
-        h && h.valid && h.source === 'tap' &&
+        h && h.valid && (h.source === 'tap' || h.source === 'hint') &&
         piece.cells.some(([dr, dc]) => h.row + dr === Math.floor(p.row) && h.col + dc === Math.floor(p.col));
       if (inside) {
         this._tryPlace(h.row, h.col);
@@ -351,6 +361,12 @@ export class Input {
     } else if (e.key === 'm' || e.key === 'M') {
       e.preventDefault();
       this.actions.toggleSound();
+    } else if (e.key === 'z' || e.key === 'Z') {
+      e.preventDefault();
+      this.actions.undo();
+    } else if (e.key === 'h' || e.key === 'H') {
+      e.preventDefault();
+      this.actions.hint();
     } else if (e.key >= '1' && e.key <= '3') {
       const slot = Number(e.key) - 1;
       if (slot < this.slotEls.length) {

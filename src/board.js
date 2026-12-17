@@ -15,6 +15,12 @@ export class Board {
     this.cells.fill(0);
   }
 
+  clone() {
+    const b = new Board(this.size);
+    b.cells.set(this.cells);
+    return b;
+  }
+
   inBounds(row, col) {
     return row >= 0 && col >= 0 && row < this.size && col < this.size;
   }

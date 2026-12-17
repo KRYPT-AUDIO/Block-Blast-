@@ -16,13 +16,11 @@ export const PALETTE = [
   { base: '#e0587e', light: '#ff9cb8', dark: '#8f2347' }, // rose
 ];
 
-const THEME = {
-  boardBg: '#1d1512',
-  cellA: '#2b211d',
-  cellB: '#271e1a',
-  cellEdge: 'rgba(255,255,255,0.04)',
-  gold: '#ffd27a',
-  danger: '#ff6b5e',
+const THEME = { gold: '#ffd27a', danger: '#ff6b5e' };
+
+const BOARD_THEMES = {
+  dark: { boardBg: '#1d1512', cellA: '#2b211d', cellB: '#271e1a', cellEdge: 'rgba(255,255,255,0.04)', dash: 'rgba(243,230,216,0.25)' },
+  light: { boardBg: '#d9c3a8', cellA: '#ead9c1', cellB: '#e4d1b7', cellEdge: 'rgba(60,30,10,0.10)', dash: 'rgba(60,30,10,0.3)' },
 };
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -169,6 +167,7 @@ export class Renderer {
     this.getView = getView;
     this.size = BOARD_SIZE;
     this.reducedMotion = false;
+    this.bd = BOARD_THEMES.dark;
     this.dpr = 0;
     this.cssW = 0;
     this.cssH = 0;
@@ -189,6 +188,12 @@ export class Renderer {
     }
     window.addEventListener('resize', () => this.resize());
     this.resize();
+  }
+
+  setTheme(name) {
+    this.bd = BOARD_THEMES[name] || BOARD_THEMES.dark;
+    this.slotCanvases.forEach((_, i) => this._paintSlot(i));
+    this.requestDraw();
   }
 
   setReducedMotion(on) {
@@ -315,7 +320,7 @@ export class Renderer {
     const sy = this.canvas.height / H;
     ctx.setTransform(sx, 0, 0, sy, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = THEME.boardBg;
+    ctx.fillStyle = this.bd.boardBg;
     ctx.fillRect(0, 0, W, H);
 
     const board = view.board;
@@ -327,9 +332,9 @@ export class Renderer {
         const color = board.colorAt(r, c);
         if (color < 0) {
           roundRect(ctx, x + cell * 0.06, y + cell * 0.06, cell * 0.88, cell * 0.88, cell * 0.16);
-          ctx.fillStyle = (r + c) % 2 ? THEME.cellA : THEME.cellB;
+          ctx.fillStyle = (r + c) % 2 ? this.bd.cellA : this.bd.cellB;
           ctx.fill();
-          ctx.strokeStyle = THEME.cellEdge;
+          ctx.strokeStyle = this.bd.cellEdge;
           ctx.lineWidth = 1;
           ctx.stroke();
         } else {
@@ -493,7 +498,7 @@ export class Renderer {
     ctx.clearRect(0, 0, cssW, cssH);
     if (!saved || !saved.piece) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(243,230,216,0.25)';
+      ctx.strokeStyle = this.bd.dash;
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 6]);
       roundRect(ctx, cssW * 0.3, cssH * 0.3, cssW * 0.4, cssH * 0.4, 8);

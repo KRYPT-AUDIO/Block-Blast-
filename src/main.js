@@ -2,6 +2,8 @@
  * main.js — wires game logic, rendering, input, audio and the HTML interface.
  */
 import { Game, TRAY_SIZE } from './game.js';
+import { findBestMove } from './hint.js';
+import { dateKey } from './rng.js';
 import { Renderer } from './render.js';
 import { Input } from './input.js';
 import { AudioEngine } from './audio.js';
@@ -12,6 +14,14 @@ import {
   saveSoundEnabled,
   loadHelpSeen,
   saveHelpSeen,
+  loadDailyBest,
+  saveDailyBest,
+  saveGame,
+  loadGame,
+  loadStats,
+  recordGame,
+  loadTheme,
+  saveTheme,
 } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -31,6 +41,17 @@ const el = {
   btnHelp: $('btn-help'),
   btnSound: $('btn-sound'),
   btnNew: $('btn-new'),
+  btnUndo: $('btn-undo'),
+  btnHint: $('btn-hint'),
+  modeTag: $('mode-tag'),
+  bestLabel: $('best-label'),
+  dlgStats: $('dlg-stats'),
+  statsGrid: $('stats-grid'),
+  statsClose: $('stats-close'),
+  menuDaily: $('menu-daily'),
+  menuStats: $('menu-stats'),
+  menuTheme: $('menu-theme'),
+  overUndo: $('over-undo'),
   dlgHelp: $('dlg-help'),
   dlgMenu: $('dlg-menu'),
   dlgOver: $('dlg-over'),
@@ -50,7 +71,11 @@ const el = {
 const slotEls = [...document.querySelectorAll('.slot')];
 const slotCanvases = slotEls.map((s) => s.querySelector('canvas'));
 
-const game = new Game({ bestScore: loadBest(), onBestChange: saveBest });
+const game = new Game({
+  bestScore: loadBest(),
+  onBestChange: (b) => (game.mode === 'daily' ? saveDailyBest(game.seed, b) : saveBest(b)),
+});
+const bestFor = (mode, seed) => (mode === 'daily' ? loadDailyBest(seed) : loadBest());
 const audio = new AudioEngine(loadSoundEnabled());
 const motionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
@@ -106,8 +131,9 @@ function updateStatus() {
     const n = hv.lines.rows.length + hv.lines.cols.length;
     if (hv.valid) {
       const extra = n ? ` · clears ${n} line${n > 1 ? 's' : ''}` : '';
-      const confirm = hv.source === 'tap' ? ' · tap the preview again to place' : '';
-      setStatus(`✓ Fits${extra}${confirm}`, 'valid');
+      const confirm = hv.source === 'tap' || hv.source === 'hint' ? ' · tap the preview again to place' : '';
+      const prefix = hv.source === 'hint' ? 'Hint: ' : '';
+      setStatus(`${prefix}✓ Fits${extra}${confirm}`, 'valid');
     } else setStatus('✗ Doesn’t fit there', 'invalid');
   } else if (input && input.selected !== null) {
     setStatus('Pick a spot on the board', 'hint');
@@ -130,6 +156,13 @@ function refreshUI() {
   const mult = game.streak > 0 ? 1 + 0.5 * (Math.min(game.streak, 5) - 1) : 0;
   el.streak.textContent = game.streak > 0 ? `×${mult % 1 ? mult.toFixed(1) : mult}` : '—';
   el.app.dataset.status = game.status;
+  const daily = game.mode === 'daily';
+  el.modeTag.textContent = daily ? `Daily ${game.seed}` : 'Classic';
+  el.modeTag.dataset.mode = game.mode;
+  el.bestLabel.textContent = daily ? 'Daily best' : 'Best';
+  el.btnUndo.textContent = `Undo (${game.undosLeft})`;
+  el.btnUndo.disabled = !game.canUndo();
+  el.btnHint.disabled = game.status !== 'playing';
 
   slotEls.forEach((slotEl, i) => {
     const piece = game.tray[i];
@@ -168,7 +201,7 @@ function shakeBoard() {
 
 /* ------------------------------ dialogs ----------------------------- */
 
-const dialogs = [el.dlgHelp, el.dlgMenu, el.dlgOver, el.dlgConfirm];
+const dialogs = [el.dlgHelp, el.dlgMenu, el.dlgOver, el.dlgConfirm, el.dlgStats];
 const anyDialogOpen = () => dialogs.some((d) => d.open);
 
 function openDialog(dlg) {
@@ -215,25 +248,128 @@ function toggleSound() {
   say(audio.enabled ? 'Sound on.' : 'Sound off.');
 }
 
-function startNewGame() {
+/** Persist the in-progress game (also keeps a finished game until its stats are recorded). */
+function persist() {
+  saveGame(game.toJSON());
+}
+
+/** Adds the current game to lifetime stats (once, when it is replaced). */
+function finalizeGame() {
+  if (game.moves > 0) {
+    recordGame({
+      score: game.score,
+      lines: game.linesCleared,
+      moves: game.moves,
+      maxStreak: game.maxStreak,
+      daily: game.mode === 'daily',
+    });
+  }
+}
+
+function startNewGame({ mode = 'classic' } = {}) {
   clearTimeout(overTimer);
+  finalizeGame();
   dialogs.forEach((d) => {
     if (d.open) (typeof d.close === 'function' ? d.close() : d.removeAttribute('open'));
   });
-  game.newGame();
+  const seed = mode === 'daily' ? dateKey() : null;
+  game.newGame({ mode, seed, best: bestFor(mode, seed) });
   input.reset();
   renderer.clearEffects();
   hintOverride = null;
+  persist();
   refreshUI();
-  say('New game started. Score 0.');
+  say(mode === 'daily' ? `Daily challenge ${seed} started. Score 0.` : 'New game started. Score 0.');
 }
 
-function requestRestart() {
-  if (game.status === 'over' || game.moves === 0) startNewGame();
-  else openDialog(el.dlgConfirm);
+let pendingStart = null;
+function requestStart(opts = {}) {
+  if (game.status === 'over' || game.moves === 0) startNewGame(opts);
+  else {
+    pendingStart = opts;
+    openDialog(el.dlgConfirm);
+  }
+}
+
+function doUndo() {
+  if (!game.canUndo()) {
+    say(game.undosLeft === 0 ? 'No undos left this game.' : 'Nothing to undo.');
+    return;
+  }
+  clearTimeout(overTimer);
+  if (el.dlgOver.open) closeDialog(el.dlgOver);
+  game.undo();
+  input.reset();
+  renderer.clearEffects();
+  hintOverride = null;
+  persist();
+  refreshUI();
+  say(`Move undone. Score ${game.score}. ${game.undosLeft} undo${game.undosLeft === 1 ? '' : 's'} left.`);
+}
+
+function doHint() {
+  if (game.status !== 'playing' || anyDialogOpen()) return;
+  const options = game.tray.map((piece, slot) => (piece ? { slot, piece } : null)).filter(Boolean);
+  const best = findBestMove(game.board, options);
+  if (!best) {
+    say('No moves available.');
+    return;
+  }
+  audio.pick();
+  input.showHint(best.slot, best.row, best.col);
+  say(`Hint: piece ${best.slot + 1} at row ${best.row + 1}, column ${best.col + 1}.`);
+}
+
+function openStats() {
+  const s = loadStats();
+  const rows = [
+    ['Games played', s.played],
+    ['Daily games', s.dailyPlayed],
+    ['Average score', s.played ? Math.round(s.totalScore / s.played) : 0],
+    ['Best score (classic)', loadBest()],
+    ['Best score (today’s daily)', loadDailyBest(dateKey())],
+    ['Lines cleared', s.lines],
+    ['Pieces placed', s.moves],
+    ['Longest streak', s.maxStreak],
+  ];
+  el.statsGrid.replaceChildren(
+    ...rows.flatMap(([k, v]) => {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = String(v);
+      return [dt, dd];
+    }),
+  );
+  openDialog(el.dlgStats);
+}
+
+/* -------------------------------- theme ------------------------------ */
+
+let themeSetting = loadTheme();
+const lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+function applyTheme() {
+  const resolved = themeSetting === 'auto' ? (lightQuery && lightQuery.matches ? 'light' : 'dark') : themeSetting;
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = resolved === 'light' ? '#f6ede0' : '#17110f';
+  renderer.setTheme(resolved);
+  el.menuTheme.textContent = `Theme: ${themeSetting[0].toUpperCase()}${themeSetting.slice(1)}`;
+}
+function cycleTheme() {
+  themeSetting = themeSetting === 'auto' ? 'dark' : themeSetting === 'dark' ? 'light' : 'auto';
+  saveTheme(themeSetting);
+  applyTheme();
+  say(`Theme: ${themeSetting}.`);
+}
+if (lightQuery) {
+  const onScheme = () => themeSetting === 'auto' && applyTheme();
+  if (lightQuery.addEventListener) lightQuery.addEventListener('change', onScheme);
+  else if (lightQuery.addListener) lightQuery.addListener(onScheme);
 }
 
 function showGameOver() {
+  el.overUndo.hidden = !game.canUndo();
   el.overScore.textContent = String(game.score);
   el.overBest.textContent = String(game.best);
   el.overBadge.hidden = !game.newBest;
@@ -282,6 +418,7 @@ function handlePlace(slot, row, col) {
     msg += ` Game over. Final score ${game.score}.`;
     overTimer = setTimeout(showGameOver, renderer.reducedMotion ? 400 : 900);
   }
+  persist();
   say(msg);
   return true;
 }
@@ -298,6 +435,8 @@ input = new Input({
     say,
     togglePause,
     toggleSound,
+    undo: doUndo,
+    hint: doHint,
     hasOpenDialog: anyDialogOpen,
   },
 });
@@ -307,7 +446,9 @@ input = new Input({
 el.btnMenu.addEventListener('click', togglePause);
 el.btnHelp.addEventListener('click', () => openDialog(el.dlgHelp));
 el.btnSound.addEventListener('click', toggleSound);
-el.btnNew.addEventListener('click', requestRestart);
+el.btnNew.addEventListener('click', () => requestStart({ mode: 'classic' }));
+el.btnUndo.addEventListener('click', doUndo);
+el.btnHint.addEventListener('click', doHint);
 
 el.menuResume.addEventListener('click', () => closeDialog(el.dlgMenu));
 el.menuHelp.addEventListener('click', () => {
@@ -316,11 +457,22 @@ el.menuHelp.addEventListener('click', () => {
 el.menuSound.addEventListener('click', toggleSound);
 el.menuNew.addEventListener('click', () => {
   closeDialog(el.dlgMenu);
-  requestRestart();
+  requestStart({ mode: 'classic' });
 });
+el.menuDaily.addEventListener('click', () => {
+  closeDialog(el.dlgMenu);
+  requestStart({ mode: 'daily' });
+});
+el.menuStats.addEventListener('click', () => {
+  closeDialog(el.dlgMenu);
+  openStats();
+});
+el.menuTheme.addEventListener('click', cycleTheme);
+el.statsClose.addEventListener('click', () => closeDialog(el.dlgStats));
+el.overUndo.addEventListener('click', doUndo);
 el.helpClose.addEventListener('click', () => closeDialog(el.dlgHelp));
-el.overAgain.addEventListener('click', startNewGame);
-el.confirmYes.addEventListener('click', startNewGame);
+el.overAgain.addEventListener('click', () => startNewGame({ mode: game.mode }));
+el.confirmYes.addEventListener('click', () => startNewGame(pendingStart || {}));
 el.confirmNo.addEventListener('click', () => closeDialog(el.dlgConfirm));
 
 // Browsers only allow audio after a user gesture.
@@ -338,7 +490,26 @@ document.addEventListener(
 );
 document.addEventListener('gesturestart', (e) => e.preventDefault());
 
+applyTheme();
 updateSoundUI();
+
+// Resume the saved game, if there is a valid one.
+let resumed = false;
+const saved = loadGame();
+if (saved && game.restore(saved)) {
+  game.best = Math.max(game.best, bestFor(game.mode, game.seed));
+  if (game.status === 'over') {
+    // the previous session ended in game over: count it, then start fresh
+    finalizeGame();
+    game.newGame({ mode: 'classic', best: loadBest() });
+    persist();
+  } else resumed = true;
+}
 refreshUI();
-say(`Welcome. ${TRAY_SIZE} pieces ready. Score 0.`);
+say(resumed ? `Game restored. Score ${game.score}.` : `Welcome. ${TRAY_SIZE} pieces ready. Score 0.`);
 if (!loadHelpSeen()) openDialog(el.dlgHelp);
+
+// Offline support (only over http/https; failures are harmless).
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
